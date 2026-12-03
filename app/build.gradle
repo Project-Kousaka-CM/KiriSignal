@@ -1,0 +1,33 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'sis.kousaka.kirisignal'
+    compileSdk 35
+    // Project Kousaka installs directly on legacy devices. The Play target policy does not apply.
+    lint { disable "ExpiredTargetSdkVersion" }
+    useLibrary 'android.test.runner', false
+    useLibrary 'android.test.base', false
+    // Play dependency metadata adds a randomized encrypted block to each APK.
+    dependenciesInfo { includeInApk = false; includeInBundle = false }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            keepDebugSymbols += ['**/libkirisignal.so']
+        }
+    }
+    defaultConfig {
+        applicationId 'sis.kousaka.kirisignal'
+        minSdk 14
+        targetSdk 22
+        versionCode 6
+        versionName '0.1.5'
+        testInstrumentationRunner 'android.test.InstrumentationTestRunner'
+    }
+}
+dependencies {
+    implementation files('libs/zxing-core-3.3.0.jar', 'libs/subsampling-scale-image-view-3.10.0.aar',
+            'libs/exifinterface-27.1.0.aar', 'libs/support-annotations-27.1.0.jar')
+}
+// A local SDK test key signs the standalone handset build. ROM signing is separate.
+android.buildTypes.release.signingConfig = android.signingConfigs.debug
+// Keep the test APK independent of its checkout path or publication commit.
+android.buildTypes.release.vcsInfo.include = false

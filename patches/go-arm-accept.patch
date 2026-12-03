@@ -1,0 +1,22 @@
+--- a/src/syscall/zsyscall_linux_arm.go
++++ b/src/syscall/zsyscall_linux_arm.go
+@@ -1088,7 +1088,18 @@
+ 
+ func accept4(s int, rsa *RawSockaddrAny, addrlen *_Socklen, flags int) (fd int, err error) {
+ 	r0, _, e1 := Syscall6(SYS_ACCEPT4, uintptr(s), uintptr(unsafe.Pointer(rsa)), uintptr(unsafe.Pointer(addrlen)), uintptr(flags), 0, 0)
+-	fd = int(r0)
++	// Legacy ARM kernels implement accept but may omit accept4. The Go
++    // network poller supplies a nonblocking listener. Preserve fd flags.
++    if e1==ENOSYS && flags==(SOCK_CLOEXEC|SOCK_NONBLOCK) {
++        ForkLock.RLock()
++        defer ForkLock.RUnlock()
++        r0,_,e1=Syscall(SYS_ACCEPT,uintptr(s),uintptr(unsafe.Pointer(rsa)),uintptr(unsafe.Pointer(addrlen)))
++        if e1==0 {
++            if _,err=fcntl(int(r0),F_SETFD,FD_CLOEXEC);err==nil{err=SetNonblock(int(r0),true)}
++            if err!=nil{Close(int(r0));return -1,err}
++        }
++    }
++    fd = int(r0)
+ 	if e1 != 0 {
+ 		err = errnoErr(e1)
+ 	}

@@ -1,0 +1,9 @@
+f7b0160466a5845d76429977c08f94770157d1015c0149a05f55313c71ce1043  third_party/sources/libsignal.tar.gz
+87e9411f73d6312373ecfdd6a8a6a2f5b2ef6b0ac83f32bab47a3336d32db9e3  third_party/sources/mautrix-signal.tar.gz
+c65315f5620243e02b5f7bd350f94f395842716331f19b0ec87c509903ad37b3  third_party/sources/spqr.tar.gz
+812de62ab573b876c6c40d7553bae9402ae3bad95b64af06f964388eecb9b7b1  third_party/sources/hpke-rs-0.7.0.crate
+d2c461da2e0c9c93d875b597f0c78214fb0d2d5c57834b2ef2a2fa057fa20e24  third_party/sources/hpke-rs-crypto-0.7.0.crate
+124dc3c21ffb6fb3a0562d129929a8a54998766ef7adc1ba09ddc467d092c14b  third_party/sources/partial-default-0.1.0.crate
+7459127d7a18cb202d418e4b7df1103ffd6d82a106e9b2091c250624c2ace70d  third_party/sources/partial-default-derive-0.1.0.crate
+59b367babc2a1fe454bea63c56a41f8dba73785617990f14024cce59c0a851b1  third_party/sources/util-v0.11.2-0.20261123232031-42f343a1bef8.zip
+d8ce6f809ccfb56129c53311284904eacf1d56ba391492c21db26e99428c8326  third_party/sources/libsignal.Cargo.lock

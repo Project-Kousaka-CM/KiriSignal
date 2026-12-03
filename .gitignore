@@ -1,0 +1,10 @@
+.tools/
+.gradle/
+**/build/
+local.properties
+dist/*
+!dist/KiriSignal-0.1.5-armv7-notices.apk
+*.keystore
+*.jks
+*.apk.idsig
+__pycache__/

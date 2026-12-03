@@ -1,0 +1,23 @@
+# Roadmap and acceptance gates
+
+Physical testing began on an SCH-I535 (Android 4.0.4, API 15). The tester confirmed linked-device login and chat-list load. The tester reported that history import appeared complete. Comparing historical messages with the primary and verifying two-way production messaging remain open.
+
+| Milestone | Implemented in the application | Remaining acceptance work |
+| --- | --- | --- |
+| 1. Foundation | API 14 DeviceDefault activity and private service, ARMv7 libsignal, SQLite, protobuf, OS entropy, TLS 1.3, pinned Signal roots and hostname verification | Repeat on the intended physical kernel, ROM, clock and network |
+| 2. Link | Unauthenticated provisioning WebSocket, primary-compatible QR, native envelope authentication/decryption, ACI and optional PNI keys, signed and PQ last-resort prekeys, encrypted device name, atomic persistence, expiry and cancellation | Check the linked device listing and account variants beyond the tested account |
+| 3. Sync | Authenticated sockets and gRPC, prekey maintenance, contact and storage requests, persisted manifest cursor, envelope buffer, deduplication, bounded optional history transfer | Compare synced contacts, group policies and history with primary. Exercise missed events, service-side credential revocation and interrupted archive download |
+| 4. Messaging | PQ session setup, ratchet state, incoming and outgoing text, linked-device sent transcripts, queue, direct and per-recipient group receipts, safety number comparison and identity-change handling | Two-way production exchange, primary transcript, multiple recipient devices, failed/uncertain sends and peer identity rotation |
+| 5. Groups and media | Group state refresh by revision, member list, sender keys, group messaging, administrator title/member changes, attachment selection/upload, on-demand authenticated download, local preview, replies and reactions | Validate group conflicts, partial delivery, real CDN upload variants and codecs. Expand multi-attachment, disappearing/view-once and richer message support |
+| 6. Storage | Indexed local history, bounded query windows, immutable send timestamps, duplicate suppression, cached avatars/media, transactional writes and restart recovery | Measure scroll latency, disk pressure, sync cost and long-running RSS on physical ARMv7. Measure large-account paging and exercise transfer limits |
+| 7. Native interface | Onboarding, conversation and contact lists, individual/group threads, composer, media picker, status, configurable notification previews, settings and local removal | Handset typography, IME layout, image/video decoding and accessibility on small displays |
+| 8. Lifecycle | Linked-state reload, boot receiver, foreground service, connectivity notifications, backoff, interrupted-send state, revoked-link handling, installable standalone APK | Linked reboot, airplane-mode queue/drain, process death, remote unlink and removal on the target ROM |
+
+## Scope of this build
+
+- Live calls, backup recovery, registration, migrating a primary and distribution infrastructure have no application entry points. A call implementation would need maintained RingRTC/WebRTC native support for this kernel, microphone/camera and audio routing, additional codec/device testing and incoming-call lifecycle handling.
+- View-once and disappearing incoming content is presented as a placeholder. Cached text and attachment pointers for these messages are omitted. Composition in known timer-enabled conversations is restricted. Full cross-device deletion and expiry behavior requires additional work.
+- History transfer imports standard text. Version 0.1.1 also imports the first photo from standard messages with a usable transit CDN locator and integrity hash. Version 0.1.5 also imports sticker messages and displays their attachments when the history includes a verifiable transit locator. Sticker composition, pack management, animation playback, media-tier-only backfill, stories, polls, all contact-card types and complete historical edit/reaction rendering remain open.
+- Media presentation currently handles the first attachment of an incoming message. A single local file can be selected per send. A bundled libwebp decoder displays lossless and transparent WebP. Android system codecs determine other playable formats.
+- Group administration covers existing groups. Group creation, advanced roles, pending requests and invite-link management are outside the implemented UI.
+- Full service interoperability remains sensitive to upstream protocol and trust-root changes. Keep the protocol client and its crypto bindings pinned together when upgrading.

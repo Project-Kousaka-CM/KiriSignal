@@ -1,0 +1,14 @@
+--- a/src/internal/runtime/syscall/linux/syscall_linux.go
++++ b/src/internal/runtime/syscall/linux/syscall_linux.go
+@@ -28,6 +28,11 @@
+ 		ev = unsafe.Pointer(&events[0])
+ 	} else {
+ 		ev = unsafe.Pointer(&_zero)
++	}
++	// ARM goldfish kernels may omit epoll_pwait. No signal mask is used here.
++	if goarch.GOARCH == "arm" {
++		r1, _, e := Syscall6(252, uintptr(epfd), uintptr(ev), uintptr(maxev), uintptr(waitms), 0, 0)
++		return int32(r1), e
+ 	}
+ 	r1, _, e := Syscall6(SYS_EPOLL_PWAIT, uintptr(epfd), uintptr(ev), uintptr(maxev), uintptr(waitms), 0, 0)
+ 	return int32(r1), e

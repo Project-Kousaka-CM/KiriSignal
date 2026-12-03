@@ -1,0 +1,534 @@
+diff --git a/pkg/libsignalgo/provisioning_armcompat.go b/pkg/libsignalgo/provisioning_armcompat.go
+new file mode 100644
+index 0000000..0b15295
+--- /dev/null
++++ b/pkg/libsignalgo/provisioning_armcompat.go
+@@ -0,0 +1,39 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++package libsignalgo
++
++/*
++#include "./libsignal-ffi.h"
++*/
++import "C"
++
++type ProvisionReceiver struct {
++	state C.SignalMutPointerRecvProvisionCiphertextState
++}
++
++func NewProvisionReceiver() (*ProvisionReceiver, error) {
++	var r ProvisionReceiver
++	if err := C.signal_recv_provision_ciphertext_state_generate(&r.state); err != nil {
++		return nil, wrapError(err)
++	}
++	return &r, nil
++}
++func (r *ProvisionReceiver) Close() { C.signal_recv_provision_ciphertext_state_destroy(r.state) }
++func (r *ProvisionReceiver) PublicKey() ([]byte, error) {
++	var pub C.SignalMutPointerProvisioningPublicKey
++	if err := C.signal_recv_provision_ciphertext_state_get_public_key(&pub, C.SignalConstPointerRecvProvisionCiphertextState{r.state.raw}); err != nil {
++		return nil, wrapError(err)
++	}
++	defer C.signal_provisioning_public_key_destroy(pub)
++	var out C.SignalOwnedBuffer
++	if err := C.signal_provisioning_public_key_serialize(&out, C.SignalConstPointerProvisioningPublicKey{pub.raw}); err != nil {
++		return nil, wrapError(err)
++	}
++	return CopySignalOwnedBufferToBytes(out), nil
++}
++func (r *ProvisionReceiver) Decrypt(envelope []byte) ([]byte, error) {
++	var out C.SignalOwnedBuffer
++	if err := C.signal_recv_provision_ciphertext_state_decrypt_envelope(&out, C.SignalConstPointerRecvProvisionCiphertextState{r.state.raw}, BytesToBuffer(envelope)); err != nil {
++		return nil, wrapError(err)
++	}
++	return CopySignalOwnedBufferToBytes(out), nil
++}
+diff --git a/pkg/signalmeow/attachments.go b/pkg/signalmeow/attachments.go
+index d0ea3f3..e16b8e4 100644
+--- a/pkg/signalmeow/attachments.go
++++ b/pkg/signalmeow/attachments.go
+@@ -94,9 +94,12 @@ func DownloadAttachment(
+ 
+ 	var body []byte
+ 	var downloadedSize int64
+-	if resp.StatusCode > 400 {
++	if resp.StatusCode >= 400 {
+ 		body, err = io.ReadAll(io.LimitReader(resp.Body, 4096))
+ 	} else if into == nil {
++		if resp.ContentLength > max(int64(size), 32*1024)*2 {
++			return nil, fmt.Errorf("attachment exceeds declared size")
++		}
+ 		if resp.ContentLength > 0 {
+ 			body = make([]byte, resp.ContentLength)
+ 			_, err = io.ReadFull(resp.Body, body)
+@@ -113,7 +116,7 @@ func DownloadAttachment(
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	if resp.StatusCode > 400 {
++	if resp.StatusCode >= 400 {
+ 		if json.Valid(body) && len(body) < 4096 {
+ 			zerolog.Ctx(ctx).Debug().RawJSON("response_data", body).Msg("Failed download response json")
+ 		} else if len(body) < 1024 {
+@@ -141,6 +144,9 @@ func macAndAESDecrypt(body, key []byte) ([]byte, error) {
+ 	if len(key) != 64 {
+ 		return nil, fmt.Errorf("invalid key length (%d bytes)", len(key))
+ 	}
++	if len(body) < MACLength+2*IVLength {
++		return nil, fmt.Errorf("short attachment")
++	}
+ 	l := len(body) - MACLength
+ 	if !verifyMAC(key[MACLength:], body[:l], body[l:]) {
+ 		return nil, ErrInvalidMACForAttachment
+diff --git a/pkg/signalmeow/attachments_stream.go b/pkg/signalmeow/attachments_stream.go
+index 1dcd9f9..e1dc17e 100644
+--- a/pkg/signalmeow/attachments_stream.go
++++ b/pkg/signalmeow/attachments_stream.go
+@@ -147,6 +147,9 @@ func splitChunksStream(input io.Reader, callback func([]byte) error) error {
+ 		} else if err != nil {
+ 			return fmt.Errorf("failed to read chunk length: %w", err)
+ 		}
++		if msgLen > 4<<20 {
++			return fmt.Errorf("record exceeds device limit")
++		}
+ 		if msgLen == 0 {
+ 			continue
+ 		}
+diff --git a/pkg/signalmeow/backup.go b/pkg/signalmeow/backup.go
+index 911a888..8cbb51e 100644
+--- a/pkg/signalmeow/backup.go
++++ b/pkg/signalmeow/backup.go
+@@ -130,10 +130,14 @@ func (cli *Client) processTransferArchive(ctx context.Context, aesKey, hmacKey [
+ 	// There's an unknown amount of zero padding after the gzip stream,
+ 	// so tell gzip not to try to read another stream after the first one.
+ 	decompressor.Multistream(false)
+-	err = splitChunksStream(decompressor, (&archiveChunkProcessor{cli: cli, ctx: ctx}).processChunk)
++	bounded := &io.LimitedReader{R: decompressor, N: 128 << 20}
++	err = splitChunksStream(bounded, (&archiveChunkProcessor{cli: cli, ctx: ctx}).processChunk)
+ 	if err != nil {
+ 		return err
+ 	}
++	if bounded.N == 0 {
++		return fmt.Errorf("expanded archive exceeds device limit")
++	}
+ 	err = decompressor.Close()
+ 	if err != nil {
+ 		return fmt.Errorf("failed to close gzip reader: %w", err)
+@@ -206,6 +210,9 @@ func (acp *archiveChunkProcessor) processFrame(frame *backuppb.Frame) error {
+ 	case *backuppb.Frame_Chat:
+ 		return acp.cli.Store.BackupStore.AddBackupChat(acp.ctx, item.Chat)
+ 	case *backuppb.Frame_ChatItem:
++		if item.ChatItem.GetExpiresInMs() != 0 || item.ChatItem.GetViewOnceMessage() != nil {
++			return nil
++		}
+ 		switch item.ChatItem.Item.(type) {
+ 		case *backuppb.ChatItem_DirectStoryReplyMessage, *backuppb.ChatItem_UpdateMessage, nil:
+ 			zerolog.Ctx(acp.ctx).Debug().
+@@ -244,6 +251,10 @@ func downloadTransferArchive(ctx context.Context, meta *TransferArchiveMetadata,
+ 	if err != nil {
+ 		return fmt.Errorf("failed to download transfer archive: %w", err)
+ 	}
++	defer resp.Body.Close()
++	if resp.StatusCode != 200 || resp.ContentLength > 64<<20 {
++		return fmt.Errorf("transfer unavailable or exceeds device limit")
++	}
+ 	if writeToFile, ok := writeTo.(*os.File); ok {
+ 		fileInfo, err := writeToFile.Stat()
+ 		if err != nil {
+@@ -257,7 +268,10 @@ func downloadTransferArchive(ctx context.Context, meta *TransferArchiveMetadata,
+ 			}
+ 		}
+ 	}
+-	_, err = io.Copy(writeTo, resp.Body)
++	n, err := io.Copy(writeTo, io.LimitReader(resp.Body, (64<<20)+1))
++	if n > 64<<20 {
++		return fmt.Errorf("archive exceeds device limit")
++	}
+ 	if err != nil {
+ 		return fmt.Errorf("failed to write transfer archive to disk: %w", err)
+ 	}
+diff --git a/pkg/signalmeow/client.go b/pkg/signalmeow/client.go
+index 8db539e..7706f32 100644
+--- a/pkg/signalmeow/client.go
++++ b/pkg/signalmeow/client.go
+@@ -74,6 +74,8 @@ type Client struct {
+ 	storageSyncQueued   atomic.Bool
+ 	storageKeyRequested atomic.Bool
+ 	storageResetPending atomic.Bool
++	SaveStorageCursor   func(context.Context, []byte, *StorageUpdate) error
++	StorageUpdated      func()
+ 	storageVersion      uint64
+ 	storageRecords      []string
+ 
+diff --git a/pkg/signalmeow/groups.go b/pkg/signalmeow/groups.go
+index 60ec681..3987818 100644
+--- a/pkg/signalmeow/groups.go
++++ b/pkg/signalmeow/groups.go
+@@ -1234,7 +1234,7 @@ func (cli *Client) EncryptAndSignGroupChange(ctx context.Context, decryptedGroup
+ 	for _, addMember := range decryptedGroupChange.AddMembers {
+ 		encryptedMember, encryptedPendingMember, err := cli.encryptMember(ctx, &addMember.GroupMember, &groupSecretParams)
+ 		if err != nil {
+-			log.Err(err).Msg("Failed to encrypt GroupMember")
++			return nil, fmt.Errorf("encrypt group member: %w", err)
+ 		}
+ 		if encryptedMember != nil {
+ 			groupChangeActions.AddMembers = append(groupChangeActions.AddMembers, &signalpb.GroupChange_Actions_AddMemberAction{
+@@ -1589,11 +1589,8 @@ func (cli *Client) UpdateGroup(ctx context.Context, groupChange *GroupChange, gi
+ 			if err != nil {
+ 				return 0, fmt.Errorf("failed to fetch group after conflict: %w", err)
+ 			}
+-			groupChange.resolveConflict(group)
+-			if groupChange.isEmpty() {
+-				log.Debug().Msg("Change is empty after conflict resolution")
+-			}
+-			groupChange.Revision = group.Revision + 1
++			// Present the refreshed roster before applying a conflicting user edit.
++			return 0, ConflictError
+ 		} else {
+ 			return 0, fmt.Errorf("unknown error encrypting and signing group change: %w", err)
+ 		}
+diff --git a/pkg/signalmeow/provisioning.go b/pkg/signalmeow/provisioning.go
+index dc37585..02e356a 100644
+--- a/pkg/signalmeow/provisioning.go
++++ b/pkg/signalmeow/provisioning.go
+@@ -105,7 +105,12 @@ func PerformProvisioning(ctx context.Context, deviceStore store.DeviceStore, dev
+ 			return
+ 		}
+ 		defer ws.Close(websocket.StatusInternalError, "Websocket StatusInternalError")
+-		provisioningCipher := NewProvisioningCipher()
++		provisioningCipher, err := libsignalgo.NewProvisionReceiver()
++		if err != nil {
++			c <- ProvisioningResponse{State: StateProvisioningError, Err: err}
++			return
++		}
++		defer provisioningCipher.Close()
+ 
+ 		provisioningURL, err := startProvisioning(timeoutCtx, ws, provisioningCipher, allowBackup)
+ 		if err != nil {
+@@ -123,7 +128,7 @@ func PerformProvisioning(ctx context.Context, deviceStore store.DeviceStore, dev
+ 		}
+ 		_ = ws.Close(websocket.StatusNormalClosure, "")
+ 
+-		data, err := finishProvisioning(ctx, deviceStore, provisioningMessage, deviceName)
++		data, err := finishProvisioning(timeoutCtx, deviceStore, provisioningMessage, deviceName)
+ 		if err != nil {
+ 			log.Err(err).Msg("Failed to finish provisioning")
+ 			c <- ProvisioningResponse{State: StateProvisioningError, Err: err}
+@@ -140,6 +145,9 @@ func finishProvisioning(
+ 	provisioningMessage *signalpb.ProvisionMessage,
+ 	deviceName string,
+ ) (*store.DeviceData, error) {
++	if len(provisioningMessage.GetProfileKey()) != 32 || provisioningMessage.GetProvisioningCode() == "" {
++		return nil, fmt.Errorf("incomplete provisioning response")
++	}
+ 	aciPublicKey, err := libsignalgo.DeserializePublicKey(provisioningMessage.GetAciIdentityKeyPublic())
+ 	if err != nil {
+ 		return nil, fmt.Errorf("failed to deserialize aci public key: %w", err)
+@@ -148,6 +156,13 @@ func finishProvisioning(
+ 	if err != nil {
+ 		return nil, fmt.Errorf("failed to deserialize aci private key: %w", err)
+ 	}
++	derived, err := aciPrivateKey.GetPublicKey()
++	if err != nil {
++		return nil, err
++	}
++	if ok, err := derived.Equal(aciPublicKey); err != nil || !ok {
++		return nil, fmt.Errorf("inconsistent ACI identity")
++	}
+ 	aciIdentityKeyPair, err := libsignalgo.NewIdentityKeyPair(aciPublicKey, aciPrivateKey)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("failed to create aci identity key pair: %w", err)
+@@ -168,7 +183,13 @@ func finishProvisioning(
+ 	if err != nil {
+ 		return nil, fmt.Errorf("failed to parse aci: %w", err)
+ 	}
+-	pni, _ := ParseStringOrBinaryUUID(provisioningMessage.GetPni(), provisioningMessage.GetPniBinary())
++	pni, pniErr := ParseStringOrBinaryUUID(provisioningMessage.GetPni(), provisioningMessage.GetPniBinary())
++	if aci.Type != libsignalgo.ServiceIDTypeACI || aci.UUID == uuid.Nil || (pniErr != nil && (provisioningMessage.GetPni() != "" || len(provisioningMessage.GetPniBinary()) != 0)) {
++		return nil, fmt.Errorf("invalid service identity")
++	}
++	if pni == uuid.Nil && (provisioningMessage.GetNumber() != "" || len(provisioningMessage.GetAuthCredentialSalt()) != 16) {
++		return nil, fmt.Errorf("incomplete numberless identity")
++	}
+ 	if pni != uuid.Nil {
+ 		hasE164 = true
+ 
+@@ -180,6 +201,13 @@ func finishProvisioning(
+ 		if err != nil {
+ 			return nil, fmt.Errorf("failed to deserialize pni private key: %w", err)
+ 		}
++		derived, err := pniPrivateKey.GetPublicKey()
++		if err != nil {
++			return nil, err
++		}
++		if ok, err := derived.Equal(pniPublicKey); err != nil || !ok {
++			return nil, fmt.Errorf("inconsistent PNI identity")
++		}
+ 		pniIdentityKeyPair, err = libsignalgo.NewIdentityKeyPair(pniPublicKey, pniPrivateKey)
+ 		if err != nil {
+ 			return nil, fmt.Errorf("failed to create pni identity key pair: %w", err)
+@@ -209,10 +237,10 @@ func finishProvisioning(
+ 		return nil, fmt.Errorf("failed to confirm device: %w", err)
+ 	}
+ 
+-	deviceId := 1
+-	if deviceResponse.DeviceID != 0 {
+-		deviceId = deviceResponse.DeviceID
++	if deviceResponse.ACI != aci.UUID || deviceResponse.PNI != pni || deviceResponse.DeviceID <= 1 || deviceResponse.DeviceID > 127 {
++		return nil, fmt.Errorf("unexpected linked identity")
+ 	}
++	deviceId := deviceResponse.DeviceID
+ 
+ 	data := &store.DeviceData{
+ 		ACIIdentityKeyPair: aciIdentityKeyPair,
+@@ -296,11 +324,14 @@ func finishProvisioning(
+ }
+ 
+ // Returns the provisioningUrl and an error
+-func startProvisioning(ctx context.Context, ws *websocket.Conn, provisioningCipher *ProvisioningCipher, allowBackup bool) (string, error) {
+-	pubKey := provisioningCipher.GetPublicKey()
++func startProvisioning(ctx context.Context, ws *websocket.Conn, provisioningCipher *libsignalgo.ProvisionReceiver, allowBackup bool) (string, error) {
++	pubKey, err := provisioningCipher.PublicKey()
++	if err != nil {
++		return "", err
++	}
+ 
+ 	msg := &signalpb.WebSocketMessage{}
+-	err := wspb.Read(ctx, ws, msg)
++	err = wspb.Read(ctx, ws, msg)
+ 	if err != nil {
+ 		return "", fmt.Errorf("failed to read websocket message: %w", err)
+ 	}
+@@ -325,7 +356,7 @@ func startProvisioning(ctx context.Context, ws *websocket.Conn, provisioningCiph
+ 		Host:   "linkdevice",
+ 		RawQuery: url.Values{
+ 			"uuid":         []string{provisioningBody.GetAddress()},
+-			"pub_key":      []string{base64.StdEncoding.EncodeToString(exerrors.Must(pubKey.Serialize()))},
++			"pub_key":      []string{base64.StdEncoding.EncodeToString(pubKey)},
+ 			"capabilities": linkCapabilities,
+ 		}.Encode(),
+ 	}).String()
+@@ -339,8 +370,8 @@ func startProvisioning(ctx context.Context, ws *websocket.Conn, provisioningCiph
+ 	return provisioningURL, nil
+ }
+ 
+-func continueProvisioning(ctx context.Context, ws *websocket.Conn, provisioningCipher *ProvisioningCipher) (*signalpb.ProvisionMessage, error) {
+-	envelope := &signalpb.ProvisionEnvelope{}
++func continueProvisioning(ctx context.Context, ws *websocket.Conn, provisioningCipher *libsignalgo.ProvisionReceiver) (*signalpb.ProvisionMessage, error) {
++	var envelope []byte
+ 	msg := &signalpb.WebSocketMessage{}
+ 	err := wspb.Read(ctx, ws, msg)
+ 	if err != nil {
+@@ -348,28 +379,25 @@ func continueProvisioning(ctx context.Context, ws *websocket.Conn, provisioningC
+ 	}
+ 
+ 	// Wait for provisioning message in a request, then send a response
+-	if *msg.Type == signalpb.WebSocketMessage_REQUEST &&
+-		*msg.Request.Verb == http.MethodPut &&
+-		*msg.Request.Path == "/v1/message" {
+-
+-		err = proto.Unmarshal(msg.Request.Body, envelope)
+-		if err != nil {
+-			return nil, fmt.Errorf("failed to unmarshal provisioning message: %w", err)
+-		}
+-
++	if msg.GetType() == signalpb.WebSocketMessage_REQUEST && msg.GetRequest().GetVerb() == http.MethodPut && msg.GetRequest().GetPath() == "/v1/message" && msg.GetRequest().Id != nil {
++		envelope = msg.Request.Body
+ 		response := web.CreateWSResponse(ctx, *msg.Request.Id, 200)
+ 		err = wspb.Write(ctx, ws, response)
+ 		if err != nil {
+ 			return nil, fmt.Errorf("failed to write websocket message: %w", err)
+ 		}
+ 	} else {
+-		return nil, fmt.Errorf("invalid provisioning message, type: %v, verb: %v, path: %v", *msg.Type, *msg.Request.Verb, *msg.Request.Path)
++		return nil, fmt.Errorf("unexpected provisioning request")
+ 	}
+-	provisioningMessage, err := provisioningCipher.Decrypt(envelope)
++	plaintext, err := provisioningCipher.Decrypt(envelope)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("failed to decrypt provisioning message: %w", err)
+ 	}
+-	return provisioningMessage, nil
++	message := &signalpb.ProvisionMessage{}
++	if err = proto.Unmarshal(plaintext, message); err != nil {
++		return nil, err
++	}
++	return message, nil
+ }
+ 
+ func getSignalCapabilities(phonenumberless bool) map[string]any {
+diff --git a/pkg/signalmeow/sending.go b/pkg/signalmeow/sending.go
+index dce4eea..9018259 100644
+--- a/pkg/signalmeow/sending.go
++++ b/pkg/signalmeow/sending.go
+@@ -595,6 +595,12 @@ func (cli *Client) SendGroupMessage(ctx context.Context, gid types.GroupIdentifi
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	return cli.SendMessageWithGroupState(ctx, group, endorsement, content)
++}
++
++// SendMessageWithGroupState uses the same group revision for recipient selection and encryption.
++func (cli *Client) SendMessageWithGroupState(ctx context.Context, group *Group, endorsement *SendEndorsementCache, content *signalpb.Content) (*GroupMessageSendResult, error) {
++	gid := group.GroupIdentifier
+ 	var messageTimestamp uint64
+ 	switch content := content.Content.(type) {
+ 	case *signalpb.Content_DataMessage:
+diff --git a/pkg/signalmeow/storageservice.go b/pkg/signalmeow/storageservice.go
+index 9149ff0..9857300 100644
+--- a/pkg/signalmeow/storageservice.go
++++ b/pkg/signalmeow/storageservice.go
+@@ -52,6 +52,11 @@ func (cli *Client) QueueStorageSync(ctx context.Context) {
+ 	}
+ }
+ 
++// RestoreStorageCursor is called before starting the connection loops.
++func (cli *Client) RestoreStorageCursor(version uint64, records []string) {
++	cli.storageVersion = version
++	cli.storageRecords = records
++}
+ func (cli *Client) StorageSync(ctx context.Context) {
+ 	cli.storageSyncLock.Lock()
+ 	defer cli.storageSyncLock.Unlock()
+@@ -78,7 +83,16 @@ func (cli *Client) StorageSync(ctx context.Context) {
+ 		return
+ 	}
+ 	err = cli.Store.DoContactTxn(ctx, func(ctx context.Context) error {
+-		return cli.processStorageInTxn(ctx, update)
++		if err := cli.processStorageInTxn(ctx, update); err != nil {
++			return err
++		}
++		if len(update.MissingRecords) > 0 {
++			update.Version = 0
++		}
++		if cli.SaveStorageCursor != nil {
++			return cli.SaveStorageCursor(ctx, cli.Store.MasterKey, update)
++		}
++		return nil
+ 	})
+ 	if err != nil {
+ 		log.Err(err).Msg("Failed to process storage update")
+@@ -93,6 +107,9 @@ func (cli *Client) StorageSync(ctx context.Context) {
+ 		Msg("Processed storage update")
+ 	cli.storageVersion = update.Version
+ 	cli.storageRecords = update.KnownRecords
++	if cli.StorageUpdated != nil {
++		cli.StorageUpdated()
++	}
+ }
+ 
+ func (cli *Client) processStorageInTxn(ctx context.Context, update *StorageUpdate) error {
+diff --git a/pkg/signalmeow/store/identity_store.go b/pkg/signalmeow/store/identity_store.go
+index 224cdf9..714953a 100644
+--- a/pkg/signalmeow/store/identity_store.go
++++ b/pkg/signalmeow/store/identity_store.go
+@@ -52,7 +52,7 @@ const (
+ 			SET key=excluded.key, trust_level=excluded.trust_level
+ 	`
+ 	getIdentityKeyTrustLevelQuery = `
+-		SELECT trust_level FROM signalmeow_identity_keys
++		SELECT trust_level,key FROM signalmeow_identity_keys
+ 		WHERE account_id=$1 AND their_service_id=$2
+ 	`
+ 	getIdentityKeyQuery = `
+@@ -91,7 +91,11 @@ func (s *sqlStore) SaveIdentityKey(ctx context.Context, theirServiceID libsignal
+ 				return fmt.Errorf("failed to compare new and old identity keys: %w", err)
+ 			}
+ 			// We are replacing the old key if the old key exists, and it is not equal to the new key
+-			replacing = !equal
++			if equal {
++				return nil
++			}
++			replacing = true
++			trustLevel = "CHANGED"
+ 		}
+ 		_, err = s.db.Exec(ctx, insertIdentityKeyQuery, s.AccountID, theirServiceID, serialized, trustLevel)
+ 		if err != nil {
+@@ -127,7 +131,8 @@ func (s *sqlStore) IsTrustedIdentity(ctx context.Context, theirServiceID libsign
+ 		return identityKey.Equal(s.pniIdentity)
+ 	}
+ 	var trustLevel string
+-	err := s.db.QueryRow(ctx, getIdentityKeyTrustLevelQuery, s.AccountID, theirServiceID).Scan(&trustLevel)
++	var known []byte
++	err := s.db.QueryRow(ctx, getIdentityKeyTrustLevelQuery, s.AccountID, theirServiceID).Scan(&trustLevel, &known)
+ 	if errors.Is(err, sql.ErrNoRows) {
+ 		// If no rows, they are a new identity, so trust by default
+ 		return true, nil
+@@ -135,7 +140,15 @@ func (s *sqlStore) IsTrustedIdentity(ctx context.Context, theirServiceID libsign
+ 		return false, fmt.Errorf("failed to get trust level from database: %w", err)
+ 	}
+ 	trusted := trustLevel == "TRUSTED_UNVERIFIED" || trustLevel == "TRUSTED_VERIFIED"
+-	return trusted, nil
++	if direction == libsignalgo.SignalDirectionReceiving {
++		return trusted || trustLevel == "CHANGED", nil
++	}
++	stored, err := libsignalgo.DeserializeIdentityKey(known)
++	if err != nil {
++		return false, err
++	}
++	equal, err := stored.Equal(identityKey)
++	return equal && trusted, err
+ }
+ 
+ func (s *sqlStore) GetIdentityKey(ctx context.Context, theirServiceID libsignalgo.ServiceID) (*libsignalgo.IdentityKey, error) {
+diff --git a/pkg/signalmeow/web/signalwebsocket.go b/pkg/signalmeow/web/signalwebsocket.go
+index a575ab0..ff18c75 100644
+--- a/pkg/signalmeow/web/signalwebsocket.go
++++ b/pkg/signalmeow/web/signalwebsocket.go
+@@ -309,7 +309,7 @@ func (s *SignalWebsocket) connectLoop(
+ 				if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+ 					// We can try again if it's a 5xx or a rate limit
+ 					s.pushStatus(ctx, SignalWebsocketConnectionEventDisconnected, fmt.Errorf("error opening websocket: %w", statusErr))
+-				} else if resp.StatusCode == http.StatusForbidden || (resp.StatusCode == http.StatusUnauthorized && s.basicAuth != nil) {
++				} else if (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized) && s.basicAuth != nil {
+ 					// We are logged out, so we should stop trying to reconnect
+ 					s.pushStatus(ctx, SignalWebsocketConnectionEventLoggedOut, fmt.Errorf("%w opening websocket, we are logged out", statusErr))
+ 					return // NOT RETRYING, KILLING THE CONNECTION LOOP
+@@ -698,7 +698,14 @@ func (s *SignalWebsocket) sendRequestInternal(
+ 	return response, nil
+ }
+ 
++var BeforeWebsocket func(context.Context) error
++
+ func OpenWebsocket(ctx context.Context, url string) (*websocket.Conn, *http.Response, error) {
++	if BeforeWebsocket != nil {
++		if err := BeforeWebsocket(ctx); err != nil {
++			return nil, nil, err
++		}
++	}
+ 	opt := &websocket.DialOptions{
+ 		HTTPClient: SignalHTTPClient,
+ 		HTTPHeader: make(http.Header, 2),
+diff --git a/pkg/signalmeow/web/web.go b/pkg/signalmeow/web/web.go
+index 0811956..44352c4 100644
+--- a/pkg/signalmeow/web/web.go
++++ b/pkg/signalmeow/web/web.go
+@@ -229,25 +229,10 @@ func GetAttachment(ctx context.Context, path string, cdnNumber uint32) (*http.Re
+ 		Str("path", path).
+ 		Uint32("cdn_number", cdnNumber).
+ 		Logger()
+-	var host string
+-	if int(cdnNumber) >= len(CDNHosts) {
+-		log.Warn().Msg("Invalid CDN index")
+-		host = CDN1Hostname
+-	} else {
+-		host = CDNHosts[cdnNumber]
+-	}
+-	if cdnNumber == 0 {
+-		// This is basically a fallback if cdnNumber is not set,
+-		// but it also seems to be the right host if cdnNumber == 0
+-		host = CDNHosts[0]
+-	} else if cdnNumber > 0 && int(cdnNumber) <= len(CDNHosts) {
+-		// Pull CDN hosts from array (cdnNumber is 1-indexed, but we have a placeholder host at index 0)
+-		// (the 1-indexed is just an assumption, other clients seem to only explicitly handle cdnNumber == 0 and 2)
+-		host = CDNHosts[cdnNumber]
+-	} else {
+-		host = CDNHosts[0]
+-		log.Warn().Msg("Invalid CDN index")
++	if uint64(cdnNumber) >= uint64(len(CDNHosts)) {
++		return nil, fmt.Errorf("unsupported CDN number")
+ 	}
++	host := CDNHosts[cdnNumber]
+ 	log.Debug().Str("host", host).Msg("getting attachment")
+ 	urlStr := "https://" + host + path
+ 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, urlStr, nil)

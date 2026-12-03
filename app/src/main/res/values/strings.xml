@@ -1,0 +1,9 @@
+<resources>
+    <string name="message_notifications">Message notifications</string>
+    <string name="notification_previews">Notification previews</string>
+    <string-array name="notification_preview_modes">
+        <item>Sender and message</item>
+        <item>Sender only</item>
+        <item>Hide sender and message</item>
+    </string-array>
+</resources>
