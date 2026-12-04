@@ -1,0 +1,10 @@
+KiriSignal launcher icon
+
+Author: Everaldo Coelho (YellowIcon)
+License: GNU Lesser General Public License (LGPL)
+Source: Wikimedia Commons
+
+This icon is used as the KiriSignal launcher icon. The 48, 72, 96, 144,
+192 and 512 pixel PNG variants were supplied in android-icons/. The
+android-icons/README.txt describes the image-size generator workflow and
+is not the icon's license or attribution source.

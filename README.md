@@ -2,7 +2,7 @@
 
 KiriSignal is Project Kousaka's linked-device Signal client for Android 4.0 and later on ARMv7. Link it from an existing Signal account on a supported primary phone. The interface follows the handset's native Android theme.
 
-Version **0.1.5** uses package `sis.kousaka.kirisignal`. The tester accepted the handset build on a Samsung SCH-I535. The published APK has the same application code and resources, with expanded third-party notices. [Standalone APK](dist/KiriSignal-0.1.5-armv7-notices.apk) · [Install, link and check the APK digest](HANDOFF.md)
+Version **0.1.6** uses package `sis.kousaka.kirisignal`. The tester accepted the handset build on a Samsung SCH-I535. The published APK has the same application code and resources, with expanded third-party notices. [Standalone APK](dist/KiriSignal-0.1.6-armv7.apk) · [Install, link and check the APK digest](HANDOFF.md)
 
 ## Features
 

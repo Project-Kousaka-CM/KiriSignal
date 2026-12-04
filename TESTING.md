@@ -97,3 +97,7 @@ adb -s "$serial" shell am instrument -w sis.kousaka.kirisignal.test/android.test
 The conventional native development commands are `scripts/build-engine.sh` and `scripts/test.sh`. These also passed from a fresh project directory. Build-directory paths can change their binary digest.
 
 The remaining production and lifecycle tests are ordered in [HANDOFF.md](HANDOFF.md).
+
+## 0.1.6 launcher icon
+
+Release assembly and Android lint passed with the five launcher density assets. The release manifest remains package `sis.kousaka.kirisignal`, minimum SDK 14, ARMv7. The APK was not installed on a physical handset.

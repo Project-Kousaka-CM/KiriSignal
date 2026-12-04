@@ -78,3 +78,8 @@ There are no primary-device registration or call flows. The application uses pri
 7. Revoke KiriSignal on the primary while the handset is offline, then restore connectivity. Confirm return to onboarding and removal of private cached data. Test explicit **Clear local data** separately after a new link.
 
 Build, automated tests, emulator conditions and repeat commands are in [TESTING.md](TESTING.md). Upstream protocol choices are recorded in [BRIEF.md](BRIEF.md).
+
+
+## Launcher icon update
+
+Version 0.1.6 replaces the generic speech-bubble launcher icon with the supplied Everaldo Coelho (YellowIcon) artwork. Android uses the supplied 48, 72, 96, 144 and 192 pixel PNGs for mdpi through xxxhdpi resources. Attribution and the LGPL text are included in the third-party notices. The 512 pixel source is retained in `android-icons/`.
