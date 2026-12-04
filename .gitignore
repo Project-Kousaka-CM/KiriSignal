@@ -10,3 +10,6 @@ dist/*
 __pycache__/
 
 !dist/KiriSignal-0.1.6-armv7.apk
+
+android-icons/README.txt
+android-icons/*:Zone.Identifier
